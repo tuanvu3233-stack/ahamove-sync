@@ -1,0 +1,28 @@
+name: AhaMove Warehouse Hourly Sync
+
+on:
+  schedule:
+    # Chạy mỗi 2 tiếng từ 6h sáng đến 23h đêm giờ Việt Nam (UTC+7)
+    # 6h, 8h, 10h, 12h, 14h, 16h, 18h, 20h, 22h VN = 23, 1, 3, 5, 7, 9, 11, 13, 15 UTC
+    - cron: '0 23,1,3,5,7,9,11,13,15 * * *'
+  workflow_dispatch: # Cho phép bấm nút chạy thủ công bất kỳ lúc nào
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: |
+          pip install requests pandas openpyxl
+
+      - name: Run AhaMove Crawler & Sync Google Sheet
+        run: |
+          python crawler.py

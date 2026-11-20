@@ -1,0 +1,314 @@
+import os
+import sys
+import json
+import time
+import datetime
+import re
+import requests
+import pandas as pd
+
+# Regex loại bỏ ký tự điều khiển không hợp lệ trong Excel XML
+ILLEGAL_CHARACTERS_RE = re.compile(r'[\000-\010]|[\013-\014]|[\016-\037]')
+
+def clean_for_excel(val):
+    if isinstance(val, str):
+        return ILLEGAL_CHARACTERS_RE.sub('', val)
+    return val
+
+# Bảng map 18 trạng thái từ code hệ thống sang tên hiển thị Tiếng Việt trên giao diện
+STATUS_DICT = {
+    "VERIFYING": "Chờ xác nhận",
+    "PICKUP_FAILED": "Lấy hàng thất bại",
+    "TRANSPORTING": "Đang về kho",
+    "TRANSITING": "Đang luân chuyển",
+    "WAITING_FOR_RO": "Đơn chờ tối ưu",
+    "NEED_RETURN_TO_PARTNER_EOD": "Trả hàng vào cuối ngày",
+    "WH_PENDING": "Xử lý sau",
+    "IDLE": "Chờ xử lý theo giờ",
+    "ASSIGNING": "Đang tìm",
+    "ACCEPTED": "Đã nhận",
+    "IN PROCESS": "Đang thực hiện",
+    "FAILED": "Giao hàng thất bại",
+    "RETURN_PICKING": "Đã tạo chuyển trả hàng",
+    "RETURNING": "Đang trả hàng",
+    "RETURN_FAILED": "Trả hàng thất bại",
+    "RETURNED_TO_PARTNER": "Đã trả hàng thành công",
+    "COMPLETED": "Giao thành công",
+    "NEED_RETURN_TO_PARTNER_ASAP": "Đã huỷ"
+}
+
+def load_config():
+    config_path = os.path.join(os.path.dirname(__file__), 'config.json')
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"Không tìm thấy file config tại {config_path}")
+    with open(config_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+def format_timestamp(ts):
+    if not ts:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(float(ts)).strftime('%d/%m/%Y %H:%M:%S')
+    except Exception:
+        return str(ts)
+
+def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time, page_limit=100, delay=0.2):
+    status_vn = STATUS_DICT.get(status_key, status_key)
+    all_packages = []
+    raw_groups = []
+    page = 0
+
+    print(f"--> Đang quét tab: [{status_vn}] (code: {status_key})...")
+    while True:
+        url = (
+            f"{base_url}/web/api/v2/warehouse/packages"
+            f"?type=1N&status={requests.utils.quote(status_key)}"
+            f"&limit={page_limit}&offset={page}"
+            f"&from_time={from_time}&to_time={to_time}"
+        )
+        try:
+            resp = requests.get(url, headers=headers, timeout=25)
+            if resp.status_code != 200:
+                print(f"    [!] Lỗi HTTP {resp.status_code} khi tải status {status_key} tại trang {page}: {resp.text[:100]}")
+                break
+            
+            res_json = resp.json()
+            groups = res_json.get('data', [])
+            if not groups:
+                break
+            
+            raw_groups.extend(groups)
+            batch_packages_count = 0
+
+            for group in groups:
+                path = group.get('path', [])
+                if not path:
+                    continue
+
+                # Điểm đầu tiên (index 0) là thông tin người gửi / điểm lấy hàng
+                pickup_info = path[0] if len(path) > 0 else {}
+                sender_name = pickup_info.get('name', '')
+                sender_phone = pickup_info.get('mobile', '')
+                pickup_address = pickup_info.get('address', '')
+                pickup_fail_comment = pickup_info.get('pickup_fail_comment', '')
+                pickup_proof = pickup_info.get('pop_fail_info', '')
+
+                # Các điểm tiếp theo hoặc các điểm có tracking_number là kiện hàng
+                for idx, point in enumerate(path):
+                    # Bỏ qua điểm lấy hàng
+                    if idx == 0 and 'tracking_number' not in point:
+                        continue
+                    
+                    # Thu thập chi tiết từng món hàng
+                    items_desc = []
+                    for item in point.get('items', []):
+                        items_desc.append(f"{item.get('name', '')} (SL: {item.get('num', 1)}, Giá: {item.get('price', 0):,})")
+                    items_str = "; ".join(items_desc)
+
+                    # Xác định 3PL vendor
+                    vendor_id = ""
+                    firstmile = point.get('firstmile_phase') or {}
+                    lastmile = point.get('lastmile_phase') or {}
+                    if firstmile.get('vendor_id'):
+                        vendor_id = firstmile.get('vendor_id')
+                    elif lastmile.get('vendor_id'):
+                        vendor_id = lastmile.get('vendor_id')
+
+                    # Thông tin kho
+                    wh_info = point.get('wh_info') or {}
+
+                    # Đóng gói dữ liệu dạng phẳng (flat) cho Excel
+                    pkg_row = {
+                        "Mã kiện hàng": point.get('tracking_number') or point.get('_id', ''),
+                        "Trạng thái": status_vn,
+                        "Mã trạng thái": status_key,
+                        "Người gửi": sender_name,
+                        "SĐT người gửi": sender_phone,
+                        "Địa chỉ lấy hàng": pickup_address,
+                        "Người nhận": point.get('name', ''),
+                        "SĐT người nhận": point.get('mobile', ''),
+                        "Địa chỉ giao hàng": point.get('address', ''),
+                        "Tiền thu hộ (COD)": point.get('cod', 0),
+                        "Giá trị hàng": point.get('item_value', 0),
+                        "Ghi chú đơn": point.get('remarks', ''),
+                        "Kho phụ trách": wh_info.get('wh_name', ''),
+                        "Mã kho": wh_info.get('wh_code', ''),
+                        "3PL Vendor": vendor_id,
+                        "Số lần lấy thất bại": point.get('fail_pickup_attempts', 0),
+                        "Lý do thất bại / huỷ": point.get('cancel_comment') or point.get('fail_comment') or pickup_fail_comment,
+                        "Thời gian ghi nhận": format_timestamp(point.get('create_time') or point.get('request_time')),
+                        "Cân nặng (gram)": point.get('weight', 0),
+                        "Kích thước (DxRxC)": f"{point.get('length', 0)}x{point.get('width', 0)}x{point.get('height', 0)}",
+                        "Chi tiết sản phẩm": items_str,
+                        "Link ảnh bằng chứng": point.get('pop_info') or pickup_proof,
+                        "ID đơn hệ thống": point.get('_id', '')
+                    }
+                    all_packages.append(pkg_row)
+                    batch_packages_count += 1
+
+            if batch_packages_count == 0:
+                break
+
+            page += 1
+            if batch_packages_count < page_limit:
+                # Đã lấy hết trang cuối cùng
+                break
+
+            time.sleep(delay)
+
+        except Exception as e:
+            print(f"    [!] Ngoại lệ khi tải {status_key} trang {page}: {e}")
+            break
+
+    print(f"    => Xong tab [{status_vn}]: Tổng cộng {len(all_packages)} đơn.")
+    return all_packages, raw_groups
+
+def push_to_google_sheet(webhook_url, df, batch_size=2000):
+    if not webhook_url:
+        return
+    print(f"🌐 Đang đồng bộ {len(df)} dòng dữ liệu lên Google Sheets...")
+    # Chuẩn bị header và rows
+    columns = list(df.columns)
+    # Thay NaN thành rỗng
+    clean_df = df.fillna('')
+    all_rows = clean_df.values.tolist()
+
+    # Gửi theo từng batch để không bị quá tải Apps Script
+    total_rows = len(all_rows)
+    for start_idx in range(0, total_rows, batch_size):
+        chunk = all_rows[start_idx:start_idx + batch_size]
+        is_first_chunk = (start_idx == 0)
+        payload = {
+            "is_first": is_first_chunk,
+            "headers": columns if is_first_chunk else [],
+            "rows": chunk,
+            "start_row": start_idx + 2 # Dòng 1 luôn là tiêu đề, dữ liệu bắt đầu từ dòng 2
+        }
+        try:
+            r = requests.post(webhook_url, json=payload, allow_redirects=True, timeout=60)
+            if r.status_code == 200:
+                print(f"    ✓ Đã gửi dòng {start_idx + 1} -> {min(start_idx + batch_size, total_rows)} / {total_rows}")
+            else:
+                print(f"    [!] Lỗi HTTP {r.status_code} khi đẩy chunk {start_idx}: {r.text[:100]}")
+        except Exception as e:
+            print(f"    [!] Lỗi kết nối Webhook tại dòng {start_idx}: {e}")
+            break
+    print("✅ Hoàn tất đồng bộ lên Google Sheets!")
+
+def run_crawler():
+    start_time = time.time()
+    config = load_config()
+
+    token = config.get('token')
+    base_url = config.get('base_url', 'https://api.ahamove.com')
+    lookback_hours = config.get('lookback_hours', 24)
+    page_limit = config.get('page_limit', 100)
+    delay = config.get('delay_between_requests', 0.2)
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    output_cfg = config.get('output_dir', './data')
+    if not os.path.isabs(output_cfg):
+        output_dir = os.path.join(base_dir, output_cfg)
+    else:
+        output_dir = output_cfg
+    os.makedirs(output_dir, exist_ok=True)
+
+    headers = {
+        'Authorization': f"Bearer {token}",
+        'Referer': 'https://app.ahamove.com/',
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*'
+    }
+
+    # Tính khoảng thời gian (mặc định 24h gần nhất như trên web)
+    to_time = int(time.time())
+    from_time = to_time - (lookback_hours * 3600)
+    now_str = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    time_label = datetime.datetime.now().strftime('%d/%m/%Y %H:%M:%S')
+
+    print("=" * 60)
+    print(f"🚀 BẮT ĐẦU CRAWL DỮ LIỆU WAREHOUSE AHAMOVE")
+    print(f"🕒 Thời điểm chạy: {time_label}")
+    print(f"📅 Khung giờ: {format_timestamp(from_time)} -> {format_timestamp(to_time)}")
+    print("=" * 60)
+
+    all_data_by_status = {}
+    raw_json_dump = {}
+    flat_rows = []
+
+    # Duyệt qua toàn bộ 18 tab
+    for status_key in STATUS_DICT.keys():
+        pkgs, raw_groups = fetch_packages_for_status(
+            base_url=base_url,
+            headers=headers,
+            status_key=status_key,
+            from_time=from_time,
+            to_time=to_time,
+            page_limit=page_limit,
+            delay=delay
+        )
+        if pkgs:
+            all_data_by_status[status_key] = pkgs
+            flat_rows.extend(pkgs)
+        if raw_groups:
+            raw_json_dump[status_key] = raw_groups
+
+    total_count = len(flat_rows)
+    print("-" * 60)
+    print(f"📊 TỔNG KẾT: Đã lấy thành công {total_count} đơn hàng từ tất cả các tab.")
+
+    if total_count == 0:
+        print("[!] Không có dữ liệu nào được trả về. Kiểm tra lại Token hoặc kết nối.")
+        return
+
+    # 1. Lưu file JSON Raw (chứa 100% dữ liệu gốc không bị thiếu trường nào)
+    json_filename = f"ahamove_raw_{now_str}.json"
+    json_path = os.path.join(output_dir, json_filename)
+    with open(json_path, 'w', encoding='utf-8') as f:
+        json.dump(raw_json_dump, f, ensure_ascii=False, indent=2)
+    print(f"💾 Đã lưu RAW JSON tại: {json_path}")
+
+    # 2. Lưu file Excel đa Sheet (Sheet Tổng hợp + Sheet từng trạng thái)
+    excel_filename = f"ahamove_orders_{now_str}.xlsx"
+    excel_path = os.path.join(output_dir, excel_filename)
+
+    # Làm sạch ký tự lạ cho toàn bộ dataframe trước khi xuất Excel
+    df_all = pd.DataFrame(flat_rows).applymap(clean_for_excel)
+
+    # 2.1 Xuất file CSV (luôn an toàn, nhẹ và mở nhanh)
+    csv_filename = f"ahamove_orders_{now_str}.csv"
+    csv_path = os.path.join(output_dir, csv_filename)
+    df_all.to_csv(csv_path, index=False, encoding='utf-8-sig')
+    print(f"📄 Đã xuất file CSV tại: {csv_path}")
+
+    # 2.2 Xuất file Excel nhiều Sheet
+    with pd.ExcelWriter(excel_path, engine='openpyxl') as writer:
+        df_all.to_excel(writer, sheet_name="Tất Cả Đơn", index=False)
+
+        # Các sheet con cho từng trạng thái có dữ liệu
+        for status_key, items in all_data_by_status.items():
+            sheet_title = STATUS_DICT.get(status_key, status_key)[:30] # Excel giới hạn tên sheet tối đa 31 ký tự
+            df_sub = pd.DataFrame(items).applymap(clean_for_excel)
+            df_sub.to_excel(writer, sheet_name=sheet_title, index=False)
+
+    print(f"📊 Đã xuất file Excel tại: {excel_path}")
+
+    # 3. Đẩy dữ liệu vào Google Sheet (nếu có cấu hình webhook)
+    google_sheet_webhook = config.get('google_sheet_webhook')
+    if google_sheet_webhook:
+        push_to_google_sheet(google_sheet_webhook, df_all)
+
+    # 4. Tạo 1 bản copy tên cố định 'ahamove_latest.xlsx' để dễ dàng liên kết dữ liệu
+    latest_excel_path = os.path.join(output_dir, "ahamove_latest.xlsx")
+    try:
+        import shutil
+        shutil.copyfile(excel_path, latest_excel_path)
+        print(f"🔗 Đã cập nhật file mới nhất tại: {latest_excel_path}")
+    except Exception as e:
+        pass
+
+    elapsed = round(time.time() - start_time, 1)
+    print(f"✅ Hoàn thành toàn bộ quy trình trong {elapsed} giây!")
+    print("=" * 60)
+
+if __name__ == "__main__":
+    run_crawler()
