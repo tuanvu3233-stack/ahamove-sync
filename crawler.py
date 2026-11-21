@@ -37,6 +37,24 @@ STATUS_DICT = {
     "NEED_RETURN_TO_PARTNER_ASAP": "Đã huỷ"
 }
 
+# Ghi lại lỗi khi tải dữ liệu: nếu có lỗi thì KHÔNG đẩy lên Google Sheet (tránh xoá sheet rồi ghi dữ liệu thiếu)
+FETCH_ERRORS = []
+
+def get_with_retry(url, headers, tries=3):
+    """Gọi API Ahamove, thử lại tối đa 3 lần nếu lỗi mạng / lỗi máy chủ."""
+    last = None
+    for i in range(tries):
+        try:
+            r = requests.get(url, headers=headers, timeout=30)
+            if r.status_code == 200 or r.status_code in (401, 403):
+                return r
+            last = f"HTTP {r.status_code}: {r.text[:100]}"
+        except Exception as e:
+            last = str(e)
+        print(f"    [~] Thử lại lần {i + 1}/{tries} ({last})")
+        time.sleep(3 * (i + 1))
+    raise RuntimeError(last)
+
 def load_config():
     config_path = os.path.join(os.path.dirname(__file__), 'config.json')
     if not os.path.exists(config_path):
@@ -67,9 +85,10 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
             f"&from_time={from_time}&to_time={to_time}"
         )
         try:
-            resp = requests.get(url, headers=headers, timeout=25)
+            resp = get_with_retry(url, headers)
             if resp.status_code != 200:
                 print(f"    [!] Lỗi HTTP {resp.status_code} khi tải status {status_key} tại trang {page}: {resp.text[:100]}")
+                FETCH_ERRORS.append(f"{status_key} trang {page}: HTTP {resp.status_code}")
                 break
             
             res_json = resp.json()
@@ -224,6 +243,7 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
 
         except Exception as e:
             print(f"    [!] Ngoại lệ khi tải {status_key} trang {page}: {e}")
+            FETCH_ERRORS.append(f"{status_key} trang {page}: {e}")
             break
 
     print(f"    => Xong tab [{status_vn}]: Tổng cộng {len(all_packages)} đơn.")
@@ -250,22 +270,31 @@ def push_to_google_sheet(webhook_url, df, batch_size=2000):
             "rows": chunk,
             "start_row": start_idx + 2 # Dòng 1 luôn là tiêu đề, dữ liệu bắt đầu từ dòng 2
         }
-        try:
-            r = requests.post(webhook_url, json=payload, allow_redirects=True, timeout=60)
-            if r.status_code == 200:
-                print(f"    ✓ Đã gửi dòng {start_idx + 1} -> {min(start_idx + batch_size, total_rows)} / {total_rows}")
-            else:
-                print(f"    [!] Lỗi HTTP {r.status_code} khi đẩy chunk {start_idx}: {r.text[:100]}")
-        except Exception as e:
-            print(f"    [!] Lỗi kết nối Webhook tại dòng {start_idx}: {e}")
-            break
+        # Thử lại tối đa 3 lần mỗi đợt; hỏng hẳn thì báo lỗi để GitHub Actions hiện dấu đỏ
+        ok, last = False, None
+        for attempt in range(3):
+            try:
+                r = requests.post(webhook_url, json=payload, allow_redirects=True, timeout=120)
+                body = r.text[:200]
+                if r.status_code == 200 and '"error"' not in body:
+                    ok = True
+                    break
+                last = f"HTTP {r.status_code}: {body}"
+            except Exception as e:
+                last = str(e)
+            print(f"    [~] Gửi lại đợt từ dòng {start_idx + 1} (lần {attempt + 1}/3): {last}")
+            time.sleep(5 * (attempt + 1))
+        if not ok:
+            raise RuntimeError(f"Không gửi được dữ liệu lên Google Sheet tại dòng {start_idx + 1}: {last}")
+        print(f"    ✓ Đã gửi dòng {start_idx + 1} -> {min(start_idx + batch_size, total_rows)} / {total_rows}")
     print("✅ Hoàn tất đồng bộ lên Google Sheets!")
 
 def run_crawler():
     start_time = time.time()
     config = load_config()
 
-    token = config.get('token')
+    # Ưu tiên token trong GitHub Secrets (biến môi trường AHAMOVE_TOKEN), không có mới dùng config.json
+    token = os.environ.get('AHAMOVE_TOKEN') or config.get('token')
     base_url = config.get('base_url', 'https://api.ahamove.com')
     lookback_hours = config.get('lookback_hours', 24)
     page_limit = config.get('page_limit', 100)
@@ -323,8 +352,7 @@ def run_crawler():
     print(f"📊 TỔNG KẾT: Đã lấy thành công {total_count} đơn hàng từ tất cả các tab.")
 
     if total_count == 0:
-        print("[!] Không có dữ liệu nào được trả về. Kiểm tra lại Token hoặc kết nối.")
-        return
+        raise RuntimeError("Không có dữ liệu nào được trả về. Kiểm tra lại Token hoặc kết nối.")
 
     # 1. Lưu file JSON Raw (chứa 100% dữ liệu gốc không bị thiếu trường nào)
     json_filename = f"ahamove_raw_{now_str}.json"
@@ -359,7 +387,10 @@ def run_crawler():
     print(f"📊 Đã xuất file Excel tại: {excel_path}")
 
     # 3. Đẩy dữ liệu vào Google Sheet (nếu có cấu hình webhook)
-    google_sheet_webhook = config.get('google_sheet_webhook')
+    google_sheet_webhook = os.environ.get('SHEET_WEBHOOK') or config.get('google_sheet_webhook')
+    if FETCH_ERRORS:
+        # Dữ liệu tải về bị thiếu -> giữ nguyên dữ liệu cũ trên Google Sheet, báo lỗi
+        raise RuntimeError(f"Có {len(FETCH_ERRORS)} lỗi khi tải dữ liệu, không cập nhật Google Sheet: {FETCH_ERRORS[:5]}")
     if google_sheet_webhook:
         push_to_google_sheet(google_sheet_webhook, df_all)
 
@@ -377,4 +408,8 @@ def run_crawler():
     print("=" * 60)
 
 if __name__ == "__main__":
-    run_crawler()
+    try:
+        run_crawler()
+    except Exception as e:
+        print(f"❌ LỖI: {e}")
+        sys.exit(1)
