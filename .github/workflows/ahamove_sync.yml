@@ -41,4 +41,6 @@ jobs:
           SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
           # Giờ Việt Nam để thời gian ghi vào sheet đúng giờ VN (máy GitHub mặc định là giờ UTC)
           TZ: Asia/Ho_Chi_Minh
-        run: python crawler.py
+          # Không xuất file JSON/CSV/Excel trên GitHub (không ai dùng) để chạy nhanh, đỡ tốn phút
+          SKIP_FILES: '1'
+        run: python -u crawler.py
