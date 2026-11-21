@@ -1,10 +1,8 @@
 name: AhaMove Warehouse Hourly Sync
 
 on:
-  schedule:
-    # Chạy 2 tiếng/lần lúc 8h17, 10h17, ..., 22h17 và 0h17 giờ Việt Nam (= 1h, 3h, ..., 17h giờ UTC).
-    # Tránh phút 00 vì GitHub hay bỏ qua / trễ lịch vào đầu giờ.
-    - cron: '17 1-17/2 * * *'
+  # Lịch chạy do cron-job.org kích hoạt (gọi API workflow_dispatch) lúc 0h17, 8h17, 10h17, ..., 22h17 giờ VN.
+  # Đã bỏ 'schedule' của GitHub vì hay trễ / bỏ lỡ lịch.
   workflow_dispatch: # Cho phép bấm nút "Run workflow" chạy thủ công bất kỳ lúc nào
 
 # Không cho 2 lần chạy chồng lên nhau (lần sau đợi lần trước xong)
