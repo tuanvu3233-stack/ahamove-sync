@@ -6,6 +6,13 @@ import datetime
 import re
 import requests
 import pandas as pd
+from concurrent.futures import ThreadPoolExecutor
+
+# Chạy trên GitHub Actions (SKIP_FILES=1): bỏ bước xuất file JSON/CSV/Excel để chạy nhanh, đỡ tốn phút
+SKIP_FILES = os.environ.get('SKIP_FILES') == '1'
+# Tải trước nhiều trang cùng lúc cho mỗi trạng thái (thay vì tải lần lượt từng trang)
+PREFETCH = int(os.environ.get('PREFETCH_PAGES', '6'))
+POOL = ThreadPoolExecutor(max_workers=PREFETCH)
 
 # Regex loại bỏ ký tự điều khiển không hợp lệ trong Excel XML
 ILLEGAL_CHARACTERS_RE = re.compile(r'[\000-\010]|[\013-\014]|[\016-\037]')
@@ -77,15 +84,24 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
     page = 0
 
     print(f"--> Đang quét tab: [{status_vn}] (code: {status_key})...")
-    while True:
-        url = (
+    def _url(p):
+        return (
             f"{base_url}/web/api/v2/warehouse/packages"
             f"?type=1N&status={requests.utils.quote(status_key)}"
-            f"&limit={page_limit}&offset={page}"
+            f"&limit={page_limit}&offset={p}"
             f"&from_time={from_time}&to_time={to_time}"
         )
+    prefetched = {}
+    def _get_page(p):
+        # Gửi cùng lúc PREFETCH trang tiếp theo, dùng dần theo thứ tự
+        if p not in prefetched:
+            for q in range(p, p + PREFETCH):
+                prefetched[q] = POOL.submit(get_with_retry, _url(q), headers)
+        return prefetched.pop(p).result()
+
+    while True:
         try:
-            resp = get_with_retry(url, headers)
+            resp = _get_page(page)
             if resp.status_code != 200:
                 print(f"    [!] Lỗi HTTP {resp.status_code} khi tải status {status_key} tại trang {page}: {resp.text[:100]}")
                 FETCH_ERRORS.append(f"{status_key} trang {page}: HTTP {resp.status_code}")
@@ -239,7 +255,8 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                 # Đã lấy hết trang cuối cùng
                 break
 
-            time.sleep(delay)
+            if page % PREFETCH == 0:
+                time.sleep(delay)
 
         except Exception as e:
             print(f"    [!] Ngoại lệ khi tải {status_key} trang {page}: {e}")
@@ -249,7 +266,7 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
     print(f"    => Xong tab [{status_vn}]: Tổng cộng {len(all_packages)} đơn.")
     return all_packages, raw_groups
 
-def push_to_google_sheet(webhook_url, df, batch_size=2000):
+def push_to_google_sheet(webhook_url, df, batch_size=4000):
     if not webhook_url:
         return
     print(f"🌐 Đang đồng bộ {len(df)} dòng dữ liệu lên Google Sheets...")
@@ -354,6 +371,28 @@ def run_crawler():
     if total_count == 0:
         raise RuntimeError("Không có dữ liệu nào được trả về. Kiểm tra lại Token hoặc kết nối.")
 
+    t_fetch = round(time.time() - start_time, 1)
+    print(f"⏱️  Tải dữ liệu mất {t_fetch} giây")
+    df_all = pd.DataFrame(flat_rows).map(clean_for_excel)
+
+    if not SKIP_FILES:
+        save_files(output_dir, now_str, raw_json_dump, df_all, all_data_by_status)
+
+    # 3. Đẩy dữ liệu vào Google Sheet (nếu có cấu hình webhook)
+    google_sheet_webhook = os.environ.get('SHEET_WEBHOOK') or config.get('google_sheet_webhook')
+    if FETCH_ERRORS:
+        # Dữ liệu tải về bị thiếu -> giữ nguyên dữ liệu cũ trên Google Sheet, báo lỗi
+        raise RuntimeError(f"Có {len(FETCH_ERRORS)} lỗi khi tải dữ liệu, không cập nhật Google Sheet: {FETCH_ERRORS[:5]}")
+    if google_sheet_webhook:
+        t0 = time.time()
+        push_to_google_sheet(google_sheet_webhook, df_all)
+        print(f"⏱️  Đẩy lên Google Sheet mất {round(time.time() - t0, 1)} giây")
+
+    elapsed = round(time.time() - start_time, 1)
+    print(f"✅ Hoàn thành toàn bộ quy trình trong {elapsed} giây!")
+    print("=" * 60)
+
+def save_files(output_dir, now_str, raw_json_dump, df_all, all_data_by_status):
     # 1. Lưu file JSON Raw (chứa 100% dữ liệu gốc không bị thiếu trường nào)
     json_filename = f"ahamove_raw_{now_str}.json"
     json_path = os.path.join(output_dir, json_filename)
@@ -364,9 +403,6 @@ def run_crawler():
     # 2. Lưu file Excel đa Sheet (Sheet Tổng hợp + Sheet từng trạng thái)
     excel_filename = f"ahamove_orders_{now_str}.xlsx"
     excel_path = os.path.join(output_dir, excel_filename)
-
-    # Làm sạch ký tự lạ cho toàn bộ dataframe trước khi xuất Excel
-    df_all = pd.DataFrame(flat_rows).map(clean_for_excel)
 
     # 2.1 Xuất file CSV (luôn an toàn, nhẹ và mở nhanh)
     csv_filename = f"ahamove_orders_{now_str}.csv"
@@ -386,14 +422,6 @@ def run_crawler():
 
     print(f"📊 Đã xuất file Excel tại: {excel_path}")
 
-    # 3. Đẩy dữ liệu vào Google Sheet (nếu có cấu hình webhook)
-    google_sheet_webhook = os.environ.get('SHEET_WEBHOOK') or config.get('google_sheet_webhook')
-    if FETCH_ERRORS:
-        # Dữ liệu tải về bị thiếu -> giữ nguyên dữ liệu cũ trên Google Sheet, báo lỗi
-        raise RuntimeError(f"Có {len(FETCH_ERRORS)} lỗi khi tải dữ liệu, không cập nhật Google Sheet: {FETCH_ERRORS[:5]}")
-    if google_sheet_webhook:
-        push_to_google_sheet(google_sheet_webhook, df_all)
-
     # 4. Tạo 1 bản copy tên cố định 'ahamove_latest.xlsx' để dễ dàng liên kết dữ liệu
     latest_excel_path = os.path.join(output_dir, "ahamove_latest.xlsx")
     try:
@@ -402,10 +430,6 @@ def run_crawler():
         print(f"🔗 Đã cập nhật file mới nhất tại: {latest_excel_path}")
     except Exception as e:
         pass
-
-    elapsed = round(time.time() - start_time, 1)
-    print(f"✅ Hoàn thành toàn bộ quy trình trong {elapsed} giây!")
-    print("=" * 60)
 
 if __name__ == "__main__":
     try:
