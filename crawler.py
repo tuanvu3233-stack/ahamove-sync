@@ -141,6 +141,7 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                         "Kích thước (DxRxC)": f"{point.get('length', 0)}x{point.get('width', 0)}x{point.get('height', 0)}",
                         "Chi tiết sản phẩm": items_str,
                         "Link ảnh bằng chứng": point.get('pop_info') or pickup_proof,
+                        "Số lần giao thất bại": point.get('fail_delivery_count', 0),
                         "ID đơn hệ thống": point.get('_id', '')
                     }
                     all_packages.append(pkg_row)
@@ -272,7 +273,7 @@ def run_crawler():
     excel_path = os.path.join(output_dir, excel_filename)
 
     # Làm sạch ký tự lạ cho toàn bộ dataframe trước khi xuất Excel
-    df_all = pd.DataFrame(flat_rows).applymap(clean_for_excel)
+    df_all = pd.DataFrame(flat_rows).map(clean_for_excel)
 
     # 2.1 Xuất file CSV (luôn an toàn, nhẹ và mở nhanh)
     csv_filename = f"ahamove_orders_{now_str}.csv"
@@ -287,7 +288,7 @@ def run_crawler():
         # Các sheet con cho từng trạng thái có dữ liệu
         for status_key, items in all_data_by_status.items():
             sheet_title = STATUS_DICT.get(status_key, status_key)[:30] # Excel giới hạn tên sheet tối đa 31 ký tự
-            df_sub = pd.DataFrame(items).applymap(clean_for_excel)
+            df_sub = pd.DataFrame(items).map(clean_for_excel)
             df_sub.to_excel(writer, sheet_name=sheet_title, index=False)
 
     print(f"📊 Đã xuất file Excel tại: {excel_path}")

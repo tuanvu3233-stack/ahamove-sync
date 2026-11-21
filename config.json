@@ -1,7 +1,7 @@
 {
   "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0eXAiOiJ1c2VyIiwiY2lkIjoiODQzMDAwMDAwMjAiLCJzdGF0dXMiOiJBQ1RJVkFUSU5HIiwiZW9jIjoiYWhhbW92ZV93aF82MkBnbWFpbC5jb20iLCJub2MiOiJBaGFtb3ZlIFdhcmVob3VzZSA2MiIsImltZWkiOiJSTFN0ZXc1YWxWSUJlekM4MDRHaSIsInR5cGUiOiJ3ZWIiLCJwYXJ0bmVyIjoia2Ffd2FyZWhvdXNlIiwiZXhwIjoxNzk1NDE4NTY4LCJpYXQiOjE3OTUxNTkzNjgsImlzcyI6ImFoYSIsInN1YiI6Ijg0MzAwMDAwMDIwIn0.pge2PbBMyAZak54sANPM75dHgqiGpj8WXIh_mZmnges",
   "base_url": "https://api.ahamove.com",
-  "lookback_hours": 24,
+  "lookback_hours": 72,
   "page_limit": 100,
   "delay_between_requests": 0.3,
   "output_dir": "./data",
