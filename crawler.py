@@ -118,8 +118,17 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                     wh_info = point.get('wh_info') or {}
 
                     # Đóng gói dữ liệu dạng phẳng (flat) cho Excel
+                    _create_ts = point.get('create_time') or point.get('request_time')
+                    _date_str = ""
+                    if _create_ts:
+                        try:
+                            _date_str = datetime.datetime.fromtimestamp(float(_create_ts)).strftime('%d/%m/%Y')
+                        except Exception:
+                            pass
+
                     pkg_row = {
                         "Mã kiện hàng": point.get('tracking_number') or point.get('_id', ''),
+                        "Ngày": _date_str,
                         "Trạng thái": status_vn,
                         "Mã trạng thái": status_key,
                         "Người gửi": sender_name,
