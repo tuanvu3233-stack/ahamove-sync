@@ -2,43 +2,43 @@ name: AhaMove Warehouse Hourly Sync
 
 on:
   schedule:
-    # Chạy mỗi 1 tiếng (GitHub sẽ trigger đều đặn hơn với cron đơn giản)
-    - cron: '0 * * * *'
-  workflow_dispatch: # Cho phép bấm nút "Run workflow" chạy thủ công trên web GitHub bất kỳ lúc nào
+    # Chạy phút 17 mỗi giờ, từ 6h đến 22h giờ Việt Nam (= 23h hôm trước đến 15h giờ UTC).
+    # Tránh phút 00 vì GitHub hay bỏ qua / trễ lịch vào đầu giờ.
+    - cron: '17 23,0-15 * * *'
+  workflow_dispatch: # Cho phép bấm nút "Run workflow" chạy thủ công bất kỳ lúc nào
+
+# Không cho 2 lần chạy chồng lên nhau (lần sau đợi lần trước xong)
+concurrency:
+  group: ahamove-sync
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Check Vietnam time (skip if outside 6h-23h)
-        id: timecheck
-        run: |
-          VN_HOUR=$(TZ='Asia/Ho_Chi_Minh' date +%H)
-          echo "Vietnam time hour: $VN_HOUR"
-          if [ "$VN_HOUR" -ge 6 ] && [ "$VN_HOUR" -le 22 ]; then
-            echo "should_run=true" >> $GITHUB_OUTPUT
-          else
-            echo "Outside 6h-23h Vietnam time, skipping."
-            echo "should_run=false" >> $GITHUB_OUTPUT
-          fi
-        # workflow_dispatch luôn chạy bất kể giờ
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-
       - name: Set up Python
-        if: steps.timecheck.outputs.should_run == 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-requests-pandas-openpyxl
+
       - name: Install dependencies
-        if: steps.timecheck.outputs.should_run == 'true' || github.event_name == 'workflow_dispatch'
-        run: |
-          pip install requests pandas openpyxl
+        run: pip install requests pandas openpyxl
 
       - name: Run AhaMove Crawler & Sync Google Sheet
-        if: steps.timecheck.outputs.should_run == 'true' || github.event_name == 'workflow_dispatch'
-        run: |
-          python crawler.py
+        env:
+          # Nếu đã tạo GitHub Secrets thì dùng secrets, chưa có thì crawler tự lấy trong config.json
+          AHAMOVE_TOKEN: ${{ secrets.AHAMOVE_TOKEN }}
+          SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
+          # Giờ Việt Nam để thời gian ghi vào sheet đúng giờ VN (máy GitHub mặc định là giờ UTC)
+          TZ: Asia/Ho_Chi_Minh
+        run: python crawler.py
