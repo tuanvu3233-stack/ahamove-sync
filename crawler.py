@@ -126,32 +126,88 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                         except Exception:
                             pass
 
+                    # Thời gian hoàn thành / huỷ
+                    _complete_time = format_timestamp(point.get('complete_time'))
+                    _cancel_time   = format_timestamp(point.get('cancel_time'))
+
+                    # Proof of delivery (ảnh giao hàng thành công)
+                    _pod = point.get('proof_of_delivery') or {}
+                    _pod_photos = "; ".join((_pod.get('photo') or [])[:3])
+                    _pod_goods  = "; ".join((_pod.get('goods') or [])[:3])
+
+                    # Sorting code (mã phân loại tuyến)
+                    _sorting_code = point.get('sorting_code', '')
+
+                    # Email người nhận
+                    _email = point.get('email', '')
+
+                    # Cân nặng tính phí
+                    _billable_weight = point.get('billable_weight', 0)
+
+                    # Địa chỉ kho
+                    _wh_address = wh_info.get('wh_address', '')
+
+                    # Lastmile delivery provider
+                    _delivery_provider = lastmile.get('delivery_provider', '')
+
+                    # Firstmile fee
+                    _firstmile_fee = firstmile.get('total_fee', '')
+
+                    # Thời gian lấy hàng thành công / thất bại (từ pickup point)
+                    _pickup_time      = format_timestamp(pickup_info.get('pickup_time'))
+                    _pickup_fail_time = format_timestamp(pickup_info.get('pickup_fail_time'))
+                    _pickup_fail_code = pickup_info.get('pickup_fail_code', '')
+
+                    # Shipping type (loại dịch vụ)
+                    _shipping_type = pickup_info.get('shipping_type', '')
+
+                    # Seller info
+                    _seller_id         = pickup_info.get('seller_id', '')
+                    _seller_short_code = pickup_info.get('seller_short_code', '')
+
                     pkg_row = {
-                        "Mã kiện hàng": point.get('tracking_number') or point.get('_id', ''),
-                        "Ngày": _date_str,
-                        "Trạng thái": status_vn,
-                        "Mã trạng thái": status_key,
-                        "Người gửi": sender_name,
-                        "SĐT người gửi": sender_phone,
-                        "Địa chỉ lấy hàng": pickup_address,
-                        "Người nhận": point.get('name', ''),
-                        "SĐT người nhận": point.get('mobile', ''),
-                        "Địa chỉ giao hàng": point.get('address', ''),
-                        "Tiền thu hộ (COD)": point.get('cod', 0),
-                        "Giá trị hàng": point.get('item_value', 0),
-                        "Ghi chú đơn": point.get('remarks', ''),
-                        "Kho phụ trách": wh_info.get('wh_name', ''),
-                        "Mã kho": wh_info.get('wh_code', ''),
-                        "3PL Vendor": vendor_id,
-                        "Số lần lấy thất bại": point.get('fail_pickup_attempts', 0),
-                        "Lý do thất bại / huỷ": point.get('cancel_comment') or point.get('fail_comment') or pickup_fail_comment,
-                        "Thời gian ghi nhận": format_timestamp(point.get('create_time') or point.get('request_time')),
-                        "Cân nặng (gram)": point.get('weight', 0),
-                        "Kích thước (DxRxC)": f"{point.get('length', 0)}x{point.get('width', 0)}x{point.get('height', 0)}",
-                        "Chi tiết sản phẩm": items_str,
-                        "Link ảnh bằng chứng": point.get('pop_info') or pickup_proof,
-                        "Số lần giao thất bại": point.get('fail_delivery_count', 0),
-                        "ID đơn hệ thống": point.get('_id', '')
+                        "Mã kiện hàng":           point.get('tracking_number') or point.get('_id', ''),
+                        "Ngày":                    _date_str,
+                        "Trạng thái":              status_vn,
+                        "Mã trạng thái":           status_key,
+                        "Người gửi":               sender_name,
+                        "SĐT người gửi":           sender_phone,
+                        "Địa chỉ lấy hàng":        pickup_address,
+                        "Người nhận":              point.get('name', ''),
+                        "SĐT người nhận":          point.get('mobile', ''),
+                        "Email người nhận":        _email,
+                        "Địa chỉ giao hàng":       point.get('address', ''),
+                        "Tiền thu hộ (COD)":       point.get('cod', 0),
+                        "Giá trị hàng":            point.get('item_value', 0),
+                        "Ghi chú đơn":             point.get('remarks', ''),
+                        "Kho phụ trách":           wh_info.get('wh_name', ''),
+                        "Mã kho":                  wh_info.get('wh_code', ''),
+                        "Địa chỉ kho":             _wh_address,
+                        "3PL Vendor (Lấy hàng)":   firstmile.get('vendor_id', ''),
+                        "3PL Vendor (Giao hàng)":  lastmile.get('vendor_id', ''),
+                        "Đơn vị giao (Lastmile)":  _delivery_provider,
+                        "Phí Firstmile":           _firstmile_fee,
+                        "Mã phân loại tuyến":      _sorting_code,
+                        "Loại dịch vụ":            _shipping_type,
+                        "Seller ID":               _seller_id,
+                        "Seller Code":             _seller_short_code,
+                        "Số lần lấy thất bại":     point.get('fail_pickup_attempts', 0),
+                        "Mã lỗi lấy thất bại":     _pickup_fail_code,
+                        "Lý do thất bại / huỷ":    point.get('cancel_comment') or point.get('fail_comment') or pickup_fail_comment,
+                        "Số lần giao thất bại":    point.get('fail_delivery_count', 0),
+                        "Thời gian tạo đơn":       format_timestamp(point.get('create_time') or point.get('request_time')),
+                        "Thời gian lấy hàng":      _pickup_time,
+                        "Thời gian lấy thất bại":  _pickup_fail_time,
+                        "Thời gian hoàn thành":    _complete_time,
+                        "Thời gian huỷ":           _cancel_time,
+                        "Cân nặng (gram)":         point.get('weight', 0),
+                        "Cân nặng tính phí (gram)":_billable_weight,
+                        "Kích thước (DxRxC)":      f"{point.get('length', 0)}x{point.get('width', 0)}x{point.get('height', 0)}",
+                        "Chi tiết sản phẩm":       items_str,
+                        "Link ảnh giao hàng (POD)": _pod_photos,
+                        "Link ảnh hàng hoá (POD)": _pod_goods,
+                        "Link ảnh bằng chứng lấy": point.get('pop_info') or pickup_proof,
+                        "ID đơn hệ thống":         point.get('_id', '')
                     }
                     all_packages.append(pkg_row)
                     batch_packages_count += 1
