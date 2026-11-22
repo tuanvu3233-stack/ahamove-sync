@@ -77,6 +77,32 @@ def format_timestamp(ts):
     except Exception:
         return str(ts)
 
+def parse_status_logs(point):
+    """Lấy các mốc từ lịch sử trạng thái (status_logs) của kiện hàng."""
+    logs = sorted((lg for lg in (point.get('status_logs') or []) if lg.get('time')), key=lambda x: float(x.get('time') or 0))
+    out = {'pu_done': None, 'pu_first': None, 'pu_first_code': '', 'dl_first': None, 'dl_first_result': '', 'dl_first_code': '', 'cancel_by': ''}
+    first_pf = None
+    for lg in logs:
+        st, t = lg.get('status'), lg.get('time')
+        if st == 'PICKUP_FAILED' and first_pf is None and out['pu_done'] is None:
+            first_pf = lg
+        elif st == 'TRANSPORTING' and out['pu_done'] is None:
+            out['pu_done'] = t
+        elif st in ('FAILED', 'COMPLETED') and out['pu_done'] is not None and out['dl_first'] is None:
+            out['dl_first'] = t
+            out['dl_first_result'] = st
+            out['dl_first_code'] = lg.get('fail_code', '') if st == 'FAILED' else ''
+        elif st == 'NEED_RETURN_TO_PARTNER_ASAP' and lg.get('cancelled_by'):
+            out['cancel_by'] = str(lg.get('cancelled_by'))
+    if first_pf is not None and (out['pu_done'] is None or float(first_pf['time']) <= float(out['pu_done'])):
+        out['pu_first'] = first_pf['time']
+        out['pu_first_code'] = first_pf.get('fail_code', '')
+    else:
+        out['pu_first'] = out['pu_done']
+    if out['dl_first_result'] == 'FAILED' and not out['dl_first_code'] and (point.get('fail_delivery_count') or 0) == 1:
+        out['dl_first_code'] = point.get('fail_code', '')
+    return out
+
 def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time, page_limit=100, delay=0.2):
     status_vn = STATUS_DICT.get(status_key, status_key)
     all_packages = []
@@ -192,6 +218,8 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                     _pickup_time      = format_timestamp(pickup_info.get('pickup_time'))
                     _pickup_fail_time = format_timestamp(pickup_info.get('pickup_fail_time'))
                     _pickup_fail_code = pickup_info.get('pickup_fail_code', '')
+                    # Các mốc thời gian lấy từ lịch sử trạng thái (đúng cho cả đơn Ahamove tự lấy và đơn 3PL)
+                    _lg = parse_status_logs(point)
 
                     # Shipping type (loại dịch vụ)
                     _shipping_type = pickup_info.get('shipping_type', '')
@@ -235,6 +263,14 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                         "Thời gian lấy thất bại":  _pickup_fail_time,
                         "Thời gian hoàn thành":    _complete_time,
                         "Thời gian huỷ":           _cancel_time,
+                        "Thời gian pickup done":   format_timestamp(_lg['pu_done']),
+                        "Thời gian lấy lần đầu":   format_timestamp(_lg['pu_first']),
+                        "Mã lỗi lấy lần đầu":      _lg['pu_first_code'],
+                        "Thời gian giao lần đầu":  format_timestamp(_lg['dl_first']),
+                        "Kết quả giao lần đầu":    _lg['dl_first_result'],
+                        "Mã lỗi giao lần đầu":     _lg['dl_first_code'],
+                        "Mã lỗi giao":             point.get('fail_code', ''),
+                        "Huỷ bởi":                 _lg['cancel_by'],
                         "Cân nặng (gram)":         point.get('weight', 0),
                         "Cân nặng tính phí (gram)":_billable_weight,
                         "Kích thước (DxRxC)":      f"{point.get('length', 0)}x{point.get('width', 0)}x{point.get('height', 0)}",
