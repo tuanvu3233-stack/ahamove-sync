@@ -1,7 +1,9 @@
 # Chẩn đoán tạm thời: liệt kê tên trường + giá trị phổ biến của các trường partner / dịch vụ / phương tiện. Không in tên, SĐT, địa chỉ.
 import os, re, json, time, requests
 from collections import Counter, defaultdict
-PII = re.compile(r'(name|mobile|phone|address|email|remark|note|comment|photo|image|url|link|pop|pod|item|lat|lng|location|tracking|_id$|^id$|token|seller_code|short_code|barcode)', re.I)
+PII = re.compile(r'(name|mobile|phone|address|email|remark|note|comment|photo|image|url|link|pop|pod_info|item|^lat$|^lng$|_lat$|_lng$|location|tracking|_id$|^id$|token|seller_code|short_code|barcode)', re.I)
+PFX = re.compile(r'^[A-Za-z_\-]+')
+SHOW = ('tracking_number',)
 def walk(v, pre, out):
     if isinstance(v, dict):
         for k, x in v.items(): walk(x, f"{pre}.{k}" if pre else k, out)
@@ -10,7 +12,9 @@ def walk(v, pre, out):
         for x in v[:2]: walk(x, pre + '[]', out)
     else:
         leaf = pre.split('.')[-1]
-        if PII.search(leaf): out[pre].append('<hidden>')
+        if leaf in SHOW and isinstance(v, str):
+            m = PFX.match(v); out[pre + ' (prefix)'].append(m.group(0) if m else '<digits>')
+        elif PII.search(leaf): out[pre].append('<hidden>')
         elif isinstance(v, str) and len(v) > 40: out[pre].append('<long str>')
         else: out[pre].append(v if not isinstance(v, float) else round(v, 0))
 def main():
