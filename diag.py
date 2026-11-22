@@ -1,31 +1,13 @@
-# Chẩn đoán: in CẤU TRÚC (tên trường) của vài đơn 3PL để tìm trường thời gian pickup done / giao thất bại.
-# Không in tên, SĐT, địa chỉ, ghi chú... chỉ in giá trị của các trường thời gian / trạng thái / mã.
-import os, re, json, time, datetime, requests
+# Chẩn đoán (tạm thời): in chuỗi status_logs (chỉ trạng thái + thời gian) của vài đơn để xác định mốc pickup done / attempt.
+# Không in tên, SĐT, địa chỉ, ghi chú, ảnh.
+import os, json, time, datetime, requests
+from collections import Counter
 
-SAFE = re.compile(r'(time|_at$|date|status|type|code|count|attempt|vendor|phase|step|state|reason|provider|wh_code|is_|fail|num_)', re.I)
-PII = re.compile(r'(name|mobile|phone|address|email|remark|note|comment|photo|image|url|link|pop|pod|item|lat|lng|location)', re.I)
-
-def show(v, key='', depth=0, out=None, pre=''):
-    if depth > 6:
-        return
-    p = f"{pre}.{key}" if pre else key
-    if isinstance(v, dict):
-        for k in sorted(v.keys()):
-            show(v[k], k, depth + 1, out, p)
-    elif isinstance(v, list):
-        out.append(f"{p}: list[{len(v)}]")
-        if v:
-            show(v[0], '[0]', depth + 1, out, p)
-            if len(v) > 1:
-                show(v[-1], '[-1]', depth + 1, out, p)
-    else:
-        k = key.lower()
-        if SAFE.search(k) and not PII.search(k) and (isinstance(v, (int, float, bool)) or v is None or (isinstance(v, str) and len(v) <= 60)):
-            if isinstance(v, (int, float)) and 1.6e9 < v < 2.0e9:
-                v = f"{v} ({datetime.datetime.fromtimestamp(v).strftime('%d/%m %H:%M')})"
-            out.append(f"{p} = {v}")
-        else:
-            out.append(f"{p}: <{type(v).__name__}>")
+def ts(v):
+    try:
+        return datetime.datetime.fromtimestamp(float(v)).strftime('%d/%m %H:%M')
+    except Exception:
+        return str(v)
 
 def main():
     cfg = json.load(open('config.json', encoding='utf-8')) if os.path.exists('config.json') else {}
@@ -34,28 +16,36 @@ def main():
     h = {'Authorization': f'Bearer {token}', 'Referer': 'https://app.ahamove.com/', 'Accept': 'application/json, text/plain, */*',
          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36'}
     to_t = int(time.time()); fr_t = to_t - 72 * 3600
-    for st in ['COMPLETED', 'FAILED', 'WAITING_FOR_RO']:
-        url = f"{base}/web/api/v2/warehouse/packages?type=1N&status={st}&limit=50&offset=0&from_time={fr_t}&to_time={to_t}"
+    keys, seqs, ship = Counter(), Counter(), Counter()
+    for st in ['COMPLETED', 'FAILED', 'RETURNED_TO_PARTNER', 'PICKUP_FAILED', 'NEED_RETURN_TO_PARTNER_ASAP', 'TRANSPORTING', 'WAITING_FOR_RO']:
+        url = f"{base}/web/api/v2/warehouse/packages?type=1N&status={st}&limit=100&offset=0&from_time={fr_t}&to_time={to_t}"
         groups = requests.get(url, headers=h, timeout=60).json().get('data', [])
-        cands = []
+        shown = {'3pl': 0, 'aha': 0}
         for g in groups:
             path = g.get('path', [])
             if len(path) < 2:
                 continue
-            pt = next((p for p in path if 'tracking_number' in p), path[-1])
-            if (pt.get('firstmile_phase') or {}).get('vendor_id'):
-                cands.append((g, path, pt))
-        cands.sort(key=lambda x: -(x[2].get('fail_delivery_count') or 0))
-        shown = 0
-        for g, path, pt in cands[:2]:
-            out = []
-            show({k: v for k, v in g.items() if k != 'path'}, 'group', 0, out)
-            show(path[0], 'path0', 0, out)
-            show(pt, 'point', 0, out)
-            shown += 1
-            print('=' * 30, st, 'mau', shown, '=' * 30)
-            print('\n'.join(out))
-        print(f"[{st}] số group trang đầu: {len(groups)}, đã in {shown} mẫu 3PL")
+            p0 = path[0]
+            ship[str(p0.get('shipping_type'))] += 1
+            for pt in path[1:]:
+                logs = pt.get('status_logs') or []
+                for lg in logs:
+                    keys.update(lg.keys())
+                seq = ' > '.join(lg.get('status', '?') for lg in logs)
+                seqs[seq] += 1
+                kind = '3pl' if (pt.get('firstmile_phase') or {}).get('vendor_id') else 'aha'
+                if shown[kind] < 2:
+                    shown[kind] += 1
+                    print(f"--- {st} [{kind}] fail_pickup={pt.get('fail_pickup_attempts')} fail_deli={pt.get('fail_delivery_count')} "
+                          f"p0.pickup_time={ts(p0.get('pickup_time'))} p0.pickup_fail_time={ts(p0.get('pickup_fail_time'))} complete={ts(pt.get('complete_time'))}")
+                    for lg in logs:
+                        extra = {k: lg.get(k) for k in lg if k in ('fail_code', 'code', 'reason_code', 'sub_status', 'type')}
+                        print(f"    {ts(lg.get('time'))}  {lg.get('status')}  {extra if extra else ''}")
+    print('\n=== Các key trong status_logs:', dict(keys))
+    print('=== shipping_type:', dict(ship))
+    print('=== 25 chuỗi trạng thái phổ biến:')
+    for s, n in seqs.most_common(25):
+        print(f"{n:5d}  {s}")
 
 if __name__ == '__main__':
     main()
