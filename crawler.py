@@ -139,16 +139,16 @@ def login_with_passcode(base_url='https://api.ahamove.com'):
     import base64
     import rsa
     mobile, code = str(info['mobile']).strip(), str(info['passcode']).strip()
-    imei = str(info.get('imei') or 'OEsyncBotWarehouse01')
+    # Ahamove chỉ cho đăng nhập passcode trên thiết bị đã từng đăng nhập (thiết bị lạ chỉ có OTP) → dùng mã thiết bị web đã đăng nhập
+    imei = str(info.get('imei') or 'RLStew5alVIBezC804Gi')
     hdr = {'Accept': 'application/json', 'Content-Type': 'application/json',
            'Referer': 'https://app.ahamove.com/', 'Origin': 'https://app.ahamove.com'}
-    t = int(time.time())
-    key = rsa.PublicKey.load_pkcs1_openssl_pem(AHA_RSA_PUB.encode())
-    checksum = base64.b64encode(rsa.encrypt((mobile + str(t) + imei + 'web').encode(), key)).decode()
-    body = {'mobile': mobile, 'country_code': info.get('country_code', 'VN'), 'login_method': 'passcode',
-            'device_type': 'web', 'client_type': 'user', 'time': t, 'resend': False, 'imei': imei, 'type': 'web', 'checksum': checksum}
-    r = requests.post(f"{base_url}/v4/auth/login", json=body, headers=hdr, timeout=30)
-    print(f"🔐 Đăng nhập bước 1: HTTP {r.status_code}" + ('' if r.status_code == 200 else f" {_err(r)}"))
+    # Bước 1 (giống web): hỏi các cách đăng nhập của SĐT trên thiết bị này
+    r = requests.post(f"{base_url}/v4/auth/methods", json={'mobile': mobile, 'client_type': 'user', 'device_type': 'web', 'imei': imei}, headers=hdr, timeout=30)
+    methods = (r.json() or {}).get('login_methods', []) if r.status_code == 200 else []
+    print(f"🔐 Đăng nhập bước 1: HTTP {r.status_code}, cách đăng nhập: {methods or _err(r)}")
+    if 'passcode' not in methods:
+        raise RuntimeError("Thiết bị này không được đăng nhập bằng passcode (chỉ có OTP) → đăng nhập web Ahamove 1 lần rồi cập nhật imei trong secret AHAMOVE_LOGIN")
     ver = {'mobile': mobile, 'client_type': 'user', 'device_type': 'web', 'imei': imei, 'code': code,
            'login_method': 'passcode', 'push': 'web', 'fcm': True}
     r2 = requests.post(f"{base_url}/v4/auth/verify", json=ver, headers=hdr, timeout=30)
