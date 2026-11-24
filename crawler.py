@@ -100,6 +100,79 @@ def refresh_access_token(base_url='https://api.ahamove.com'):
     print("🔑 Đã tự gia hạn token Ahamove")
     return tok
 
+# ---- Tự đăng nhập bằng SĐT + passcode (secret AHAMOVE_LOGIN, JSON: mobile, passcode, imei tuỳ chọn) ----
+# Ahamove web hiện chỉ cấp token 5 phút + refresh_token ngắn hạn → mỗi lần chạy tự đăng nhập lấy token mới.
+AHA_RSA_PUB = """-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmEifcFQf5EkH/7L/GwEx
+K/G5NS8v0BEHNbULGquwDq5ep+S+oASiACFWlrqlV3nfRUIw62HVsi9RX07ljZL3
+nVe/n0HxdAaiGUctgyZT8ZiJpsOKPpLHg7O1JjefMqnCs9yClEnzCJ+WkZZLp8V3
+1ojQFAoemy0nYQqJ+kqYNTE6CR+yEo/R1OtjZWSsdhVFXN06pbm/u/7T7pd6vtMC
+Wlz1frPHGt8JzTAE+uIRH38waOE0dawWSvZT1M86aZaTWEpIgGHoNArqzkaj/Ihj
+nJoJ3/n+K2mANlHjCss1UZKHL1NMjlBTY30ejP8ZzUDjdoW03/YQVNUHiYkoGJFE
+uwIDAQAB
+-----END PUBLIC KEY-----
+"""
+
+def _login_info():
+    raw = os.environ.get('AHAMOVE_LOGIN', '').strip()
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+    except Exception:
+        raise RuntimeError("Secret AHAMOVE_LOGIN không đúng định dạng JSON")
+    if not isinstance(info, dict) or not info.get('mobile') or not info.get('passcode'):
+        raise RuntimeError("Secret AHAMOVE_LOGIN thiếu mobile hoặc passcode (khoá hiện có: %s)" % (sorted(info.keys()) if isinstance(info, dict) else type(info).__name__))
+    return info
+
+def _err(r):
+    try:
+        j = r.json()
+        return (f"{j.get('code', '')} {j.get('title', '') or j.get('description', '')}")[:160]
+    except Exception:
+        return r.text[:160]
+
+def login_with_passcode(base_url='https://api.ahamove.com'):
+    info = _login_info()
+    if not info:
+        return None
+    import base64
+    import rsa
+    mobile, code = str(info['mobile']).strip(), str(info['passcode']).strip()
+    imei = str(info.get('imei') or 'OEsyncBotWarehouse01')
+    hdr = {'Accept': 'application/json', 'Content-Type': 'application/json',
+           'Referer': 'https://app.ahamove.com/', 'Origin': 'https://app.ahamove.com'}
+    t = int(time.time())
+    key = rsa.PublicKey.load_pkcs1_openssl_pem(AHA_RSA_PUB.encode())
+    checksum = base64.b64encode(rsa.encrypt((mobile + str(t) + imei + 'web').encode(), key)).decode()
+    body = {'mobile': mobile, 'country_code': info.get('country_code', 'VN'), 'login_method': 'passcode',
+            'device_type': 'web', 'client_type': 'user', 'time': t, 'resend': False, 'imei': imei, 'type': 'web', 'checksum': checksum}
+    r = requests.post(f"{base_url}/v4/auth/login", json=body, headers=hdr, timeout=30)
+    print(f"🔐 Đăng nhập bước 1: HTTP {r.status_code}" + ('' if r.status_code == 200 else f" {_err(r)}"))
+    ver = {'mobile': mobile, 'client_type': 'user', 'device_type': 'web', 'imei': imei, 'code': code,
+           'login_method': 'passcode', 'push': 'web', 'fcm': True}
+    r2 = requests.post(f"{base_url}/v4/auth/verify", json=ver, headers=hdr, timeout=30)
+    if r2.status_code != 200:
+        raise RuntimeError(f"Đăng nhập thất bại: HTTP {r2.status_code} {_err(r2)}")
+    d = r2.json()
+    d = d.get('data', d) if isinstance(d, dict) else {}
+    tok = d.get('token')
+    if not tok:
+        raise RuntimeError("Đăng nhập không trả về token (khoá: %s)" % sorted(d.keys()))
+    print("🔑 Đã tự đăng nhập Ahamove bằng passcode")
+    return tok
+
+def get_fresh_token():
+    """Ưu tiên tự đăng nhập (AHAMOVE_LOGIN); lỗi thì thử gia hạn bằng refresh_token (AHAMOVE_REFRESH)."""
+    if os.environ.get('AHAMOVE_LOGIN', '').strip():
+        try:
+            return login_with_passcode()
+        except Exception as e:
+            if not os.environ.get('AHAMOVE_REFRESH', '').strip():
+                raise
+            print(f"⚠️ {e} → thử gia hạn bằng refresh_token")
+    return refresh_access_token()
+
 def get_with_retry(url, headers, tries=3):
     """Gọi API Ahamove, thử lại tối đa 3 lần nếu lỗi mạng / lỗi máy chủ. Token hết hạn (401) thì tự gia hạn rồi gọi lại."""
     last = None
@@ -107,11 +180,11 @@ def get_with_retry(url, headers, tries=3):
     for i in range(tries):
         try:
             r = requests.get(url, headers=headers, timeout=30)
-            if r.status_code == 401 and not refreshed and _refresh_info():
+            if r.status_code == 401 and not refreshed and (os.environ.get('AHAMOVE_LOGIN', '').strip() or _refresh_info()):
                 used = r.request.headers.get('Authorization')
                 with _TOKEN_LOCK:
                     if headers.get('Authorization') == used:
-                        headers['Authorization'] = f"Bearer {refresh_access_token()}"
+                        headers['Authorization'] = f"Bearer {get_fresh_token()}"
                 refreshed = True
                 r = requests.get(url, headers=headers, timeout=30)
             if r.status_code == 200 or r.status_code in (401, 403):
@@ -411,7 +484,7 @@ def run_crawler():
 
     # Ưu tiên token trong GitHub Secrets (biến môi trường AHAMOVE_TOKEN), không có mới dùng config.json
     # Tự gia hạn token từ refresh_token (secret AHAMOVE_REFRESH); không có thì dùng token cũ như trước
-    token = refresh_access_token() or os.environ.get('AHAMOVE_TOKEN') or config.get('token')
+    token = get_fresh_token() or os.environ.get('AHAMOVE_TOKEN') or config.get('token')
     base_url = config.get('base_url', 'https://api.ahamove.com')
     lookback_hours = config.get('lookback_hours', 24)
     page_limit = config.get('page_limit', 100)
