@@ -59,8 +59,25 @@ def _refresh_info():
         info = json.loads(raw)
     except Exception:
         raise RuntimeError("Secret AHAMOVE_REFRESH không đúng định dạng JSON")
-    if not info.get('refresh_token') or not info.get('mobile'):
-        raise RuntimeError("Secret AHAMOVE_REFRESH thiếu refresh_token hoặc mobile")
+    if isinstance(info, dict) and isinstance(info.get('data'), dict):
+        info = info['data']
+    if not isinstance(info, dict):
+        raise RuntimeError("Secret AHAMOVE_REFRESH phải là JSON dạng {...}")
+    rt = info.get('refresh_token') or info.get('refreshToken')
+    mob = info.get('mobile') or info.get('cid') or info.get('phone')
+    if not mob and info.get('token'):
+        try:
+            import base64
+            p = str(info['token']).split('.')[1]
+            p += '=' * (-len(p) % 4)
+            jw = json.loads(base64.urlsafe_b64decode(p))
+            mob = jw.get('cid') or jw.get('mobile')
+            info.setdefault('imei', jw.get('imei', ''))
+        except Exception:
+            pass
+    if not rt or not mob:
+        raise RuntimeError("Secret AHAMOVE_REFRESH thiếu refresh_token hoặc mobile (khoá hiện có: %s)" % sorted(info.keys()))
+    info['refresh_token'], info['mobile'] = rt, mob
     return info
 
 def refresh_access_token(base_url='https://api.ahamove.com'):
