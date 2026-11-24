@@ -27,10 +27,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-requests-pandas-openpyxl
+          key: pip-${{ runner.os }}-requests-pandas-openpyxl-rsa
 
       - name: Install dependencies
-        run: pip install requests pandas openpyxl
+        run: pip install requests pandas openpyxl rsa
 
       - name: Run AhaMove Crawler & Sync Google Sheet
         env:
@@ -38,6 +38,8 @@ jobs:
           AHAMOVE_TOKEN: ${{ secrets.AHAMOVE_TOKEN }}
           # refresh_token + mobile + imei (JSON) để crawler tự gia hạn token, không phải nhập token tay
           AHAMOVE_REFRESH: ${{ secrets.AHAMOVE_REFRESH }}
+          # SĐT + passcode (JSON) để crawler tự đăng nhập mỗi lần chạy
+          AHAMOVE_LOGIN: ${{ secrets.AHAMOVE_LOGIN }}
           SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
           # Giờ Việt Nam để thời gian ghi vào sheet đúng giờ VN (máy GitHub mặc định là giờ UTC)
           TZ: Asia/Ho_Chi_Minh
