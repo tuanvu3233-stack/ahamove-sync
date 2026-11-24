@@ -36,6 +36,8 @@ jobs:
         env:
           # Nếu đã tạo GitHub Secrets thì dùng secrets, chưa có thì crawler tự lấy trong config.json
           AHAMOVE_TOKEN: ${{ secrets.AHAMOVE_TOKEN }}
+          # refresh_token + mobile + imei (JSON) để crawler tự gia hạn token, không phải nhập token tay
+          AHAMOVE_REFRESH: ${{ secrets.AHAMOVE_REFRESH }}
           SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
           # Giờ Việt Nam để thời gian ghi vào sheet đúng giờ VN (máy GitHub mặc định là giờ UTC)
           TZ: Asia/Ho_Chi_Minh
