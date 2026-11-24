@@ -7,6 +7,7 @@ import re
 import requests
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
+import threading
 
 # Chạy trên GitHub Actions (SKIP_FILES=1): bỏ bước xuất file JSON/CSV/Excel để chạy nhanh, đỡ tốn phút
 SKIP_FILES = os.environ.get('SKIP_FILES') == '1'
@@ -47,12 +48,55 @@ STATUS_DICT = {
 # Ghi lại lỗi khi tải dữ liệu: nếu có lỗi thì KHÔNG đẩy lên Google Sheet (tránh xoá sheet rồi ghi dữ liệu thiếu)
 FETCH_ERRORS = []
 
+_TOKEN_LOCK = threading.Lock()
+
+def _refresh_info():
+    """Thông tin gia hạn token lưu trong GitHub Secret AHAMOVE_REFRESH (JSON: refresh_token, mobile, imei, type)."""
+    raw = os.environ.get('AHAMOVE_REFRESH', '').strip()
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+    except Exception:
+        raise RuntimeError("Secret AHAMOVE_REFRESH không đúng định dạng JSON")
+    if not info.get('refresh_token') or not info.get('mobile'):
+        raise RuntimeError("Secret AHAMOVE_REFRESH thiếu refresh_token hoặc mobile")
+    return info
+
+def refresh_access_token(base_url='https://api.ahamove.com'):
+    """Tự lấy access token mới (hạn ~5 phút) từ refresh_token, không cần nhập token tay."""
+    info = _refresh_info()
+    if not info:
+        return None
+    body = {'refresh_token': str(info['refresh_token']), 'type': info.get('type', 'web'),
+            'mobile': str(info['mobile']), 'imei': str(info.get('imei', ''))}
+    r = requests.post(f"{base_url}/api/v3/public/user/token/refresh", json=body, timeout=30,
+                      headers={'Accept': 'application/json', 'Referer': 'https://app.ahamove.com/'})
+    if r.status_code != 200:
+        raise RuntimeError(f"Gia hạn token thất bại: HTTP {r.status_code} {r.text[:150]} "
+                           "-> đăng nhập lại web Ahamove và cập nhật secret AHAMOVE_REFRESH")
+    data = r.json()
+    data = data.get('data', data) if isinstance(data, dict) else {}
+    tok = data.get('token')
+    if not tok:
+        raise RuntimeError("API gia hạn không trả về token")
+    print("🔑 Đã tự gia hạn token Ahamove")
+    return tok
+
 def get_with_retry(url, headers, tries=3):
-    """Gọi API Ahamove, thử lại tối đa 3 lần nếu lỗi mạng / lỗi máy chủ."""
+    """Gọi API Ahamove, thử lại tối đa 3 lần nếu lỗi mạng / lỗi máy chủ. Token hết hạn (401) thì tự gia hạn rồi gọi lại."""
     last = None
+    refreshed = False
     for i in range(tries):
         try:
             r = requests.get(url, headers=headers, timeout=30)
+            if r.status_code == 401 and not refreshed and _refresh_info():
+                used = r.request.headers.get('Authorization')
+                with _TOKEN_LOCK:
+                    if headers.get('Authorization') == used:
+                        headers['Authorization'] = f"Bearer {refresh_access_token()}"
+                refreshed = True
+                r = requests.get(url, headers=headers, timeout=30)
             if r.status_code == 200 or r.status_code in (401, 403):
                 return r
             last = f"HTTP {r.status_code}: {r.text[:100]}"
@@ -349,7 +393,8 @@ def run_crawler():
     config = load_config()
 
     # Ưu tiên token trong GitHub Secrets (biến môi trường AHAMOVE_TOKEN), không có mới dùng config.json
-    token = os.environ.get('AHAMOVE_TOKEN') or config.get('token')
+    # Tự gia hạn token từ refresh_token (secret AHAMOVE_REFRESH); không có thì dùng token cũ như trước
+    token = refresh_access_token() or os.environ.get('AHAMOVE_TOKEN') or config.get('token')
     base_url = config.get('base_url', 'https://api.ahamove.com')
     lookback_hours = config.get('lookback_hours', 24)
     page_limit = config.get('page_limit', 100)
