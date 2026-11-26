@@ -173,27 +173,32 @@ def get_fresh_token():
             print(f"⚠️ {e} → thử gia hạn bằng refresh_token")
     return refresh_access_token()
 
-def get_with_retry(url, headers, tries=3):
-    """Gọi API Ahamove, thử lại tối đa 3 lần nếu lỗi mạng / lỗi máy chủ. Token hết hạn (401) thì tự gia hạn rồi gọi lại."""
+def get_with_retry(url, headers, tries=3, auth_tries=4):
+    """Gọi API Ahamove, thử lại tối đa 3 lần nếu lỗi mạng / lỗi máy chủ.
+    Token hết hạn / bị thay (401) thì đăng nhập lại rồi gọi lại, tối đa auth_tries lần.
+    Nhiều luồng tải song song: chỉ luồng đầu tiên đăng nhập lại, các luồng khác dùng luôn token mới
+    (mỗi lần đăng nhập làm token cũ mất hiệu lực, nên không để nhiều luồng cùng đăng nhập)."""
     last = None
-    refreshed = False
-    for i in range(tries):
+    i = a = 0
+    while i < tries:
         try:
             r = requests.get(url, headers=headers, timeout=30)
-            if r.status_code == 401 and not refreshed and (os.environ.get('AHAMOVE_LOGIN', '').strip() or _refresh_info()):
+            if r.status_code == 401 and a < auth_tries and (os.environ.get('AHAMOVE_LOGIN', '').strip() or _refresh_info()):
                 used = r.request.headers.get('Authorization')
                 with _TOKEN_LOCK:
                     if headers.get('Authorization') == used:
                         headers['Authorization'] = f"Bearer {get_fresh_token()}"
-                refreshed = True
-                r = requests.get(url, headers=headers, timeout=30)
+                a += 1
+                time.sleep(0.5 * a)
+                continue
             if r.status_code == 200 or r.status_code in (401, 403):
                 return r
             last = f"HTTP {r.status_code}: {r.text[:100]}"
         except Exception as e:
             last = str(e)
-        print(f"    [~] Thử lại lần {i + 1}/{tries} ({last})")
-        time.sleep(3 * (i + 1))
+        i += 1
+        print(f"    [~] Thử lại lần {i}/{tries} ({last})")
+        time.sleep(3 * i)
     raise RuntimeError(last)
 
 def load_config():
