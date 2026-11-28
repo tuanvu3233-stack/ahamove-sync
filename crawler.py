@@ -219,7 +219,7 @@ def format_timestamp(ts):
 def parse_status_logs(point):
     """Lấy các mốc từ lịch sử trạng thái (status_logs) của kiện hàng."""
     logs = sorted((lg for lg in (point.get('status_logs') or []) if lg.get('time')), key=lambda x: float(x.get('time') or 0))
-    out = {'pu_done': None, 'pu_first': None, 'pu_first_code': '', 'dl_first': None, 'dl_first_result': '', 'dl_first_code': '', 'cancel_by': ''}
+    out = {'pu_done': None, 'pu_first': None, 'pu_first_code': '', 'dl_first': None, 'dl_first_result': '', 'dl_first_code': '', 'cancel_by': '', 'dl_last': None, 'dl_last_result': '', 'dl_last_code': ''}
     first_pf = None
     for lg in logs:
         st, t = lg.get('status'), lg.get('time')
@@ -233,6 +233,11 @@ def parse_status_logs(point):
             out['dl_first_code'] = lg.get('fail_code', '') if st == 'FAILED' else ''
         elif st == 'NEED_RETURN_TO_PARTNER_ASAP' and lg.get('cancelled_by'):
             out['cancel_by'] = str(lg.get('cancelled_by'))
+        # Lượt giao gần nhất (FAILED hoặc COMPLETED) sau khi đã lấy hàng
+        if st in ('FAILED', 'COMPLETED') and out['pu_done'] is not None:
+            out['dl_last'] = t
+            out['dl_last_result'] = st
+            out['dl_last_code'] = lg.get('fail_code', '') if st == 'FAILED' else ''
     if first_pf is not None and (out['pu_done'] is None or float(first_pf['time']) <= float(out['pu_done'])):
         out['pu_first'] = first_pf['time']
         out['pu_first_code'] = first_pf.get('fail_code', '')
@@ -240,6 +245,8 @@ def parse_status_logs(point):
         out['pu_first'] = out['pu_done']
     if out['dl_first_result'] == 'FAILED' and not out['dl_first_code'] and (point.get('fail_delivery_count') or 0) == 1:
         out['dl_first_code'] = point.get('fail_code', '')
+    if out['dl_last_result'] == 'FAILED' and not out['dl_last_code']:
+        out['dl_last_code'] = point.get('fail_code', '')
     return out
 
 def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time, page_limit=100, delay=0.2):
@@ -419,7 +426,9 @@ def fetch_packages_for_status(base_url, headers, status_key, from_time, to_time,
                         "Link ảnh giao hàng (POD)": _pod_photos,
                         "Link ảnh hàng hoá (POD)": _pod_goods,
                         "Link ảnh bằng chứng lấy": point.get('pop_info') or pickup_proof,
-                        "ID đơn hệ thống":         point.get('_id', '')
+                        "ID đơn hệ thống":         point.get('_id', ''),
+                        "Thời gian giao lần cuối": format_timestamp(_lg['dl_last']),
+                        "Mã lỗi giao lần cuối":    _lg['dl_last_code']
                     }
                     all_packages.append(pkg_row)
                     batch_packages_count += 1
